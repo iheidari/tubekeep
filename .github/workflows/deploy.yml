@@ -217,18 +217,26 @@ jobs:
           sudo dpkg -i cloudflared.deb
 
       - name: Configure SSH
+        env:
+          # The server's public host key: "ssh-ed25519 AAAA..."
+          SSH_HOST_KEY: ${{ secrets.SSH_HOST_KEY }}
         run: |
+          if [ -z "$SSH_HOST_KEY" ]; then
+            echo "::error::The SSH_HOST_KEY secret is not set"
+            exit 1
+          fi
           mkdir -p ~/.ssh
+          printf 'home-server %s\n' "$SSH_HOST_KEY" > ~/.ssh/known_hosts
           printf '%s\n' "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
           cat > ~/.ssh/config <<EOF
           Host ${{ secrets.SERVER_HOST }}
             ProxyCommand cloudflared access ssh --hostname %h --service-token-id ${{ secrets.CF_ACCESS_CLIENT_ID }} --service-token-secret ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
-            StrictHostKeyChecking no
-            UserKnownHostsFile /dev/null
+            HostKeyAlias home-server
+            StrictHostKeyChecking yes
           EOF
 
-      - name: Deploy on Proxmox Docker host
+      - name: Deploy on home server
         run: |
           ssh -i ~/.ssh/id_ed25519 -p ${{ secrets.SERVER_SSH_PORT }} \
             ${{ secrets.SERVER_USER }}@${{ secrets.SERVER_HOST }} \
