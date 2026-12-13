@@ -144,7 +144,11 @@ jobs:
   # class of defect. Hermetic: no backend, no database, no yt-dlp, no network
   # beyond localhost (the suite intercepts and aborts anything else).
   frontend-a11y:
-    runs-on: ubuntu-latest
+    # Pinned, not ubuntu-latest: that label now means Ubuntu 26.04, where the
+    # pinned @playwright/test (1.56.1) refuses to install Chromium. Upgrade
+    # Playwright to a release that supports 26.04 before unpinning. Keep ci.yml
+    # and deploy.yml in step.
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
