@@ -11,10 +11,16 @@ const homeBin = path.join(process.env.HOME || '', '.local', 'bin');
 const localYtDlp = path.join(homeBin, 'yt-dlp');
 const ytDlpBin = fs.existsSync(localYtDlp) ? localYtDlp : 'yt-dlp';
 
-// Ensure Node.js is in PATH for yt-dlp's SABR challenge solver
+// Ensure Node.js is in PATH for yt-dlp and anything it shells out to
 const nodeDir = path.dirname(process.execPath);
+
+// yt-dlp runs YouTube's player JS in a Node child that inherits this environment,
+// so pass only what a subprocess needs: never the backend's secrets (DATABASE_URL,
+// JWT_SECRET, OAuth/Resend keys).
+const ENV_ALLOWLIST =
+  /^(HOME|USER|LANG|LC_\w+|TZ|TMPDIR|XDG_\w+|(https?|all|no)_proxy|SSL_CERT_(FILE|DIR)|(REQUESTS|CURL)_CA_BUNDLE)$/i;
 const ytDlpEnv = {
-  ...process.env,
+  ...Object.fromEntries(Object.entries(process.env).filter(([key]) => ENV_ALLOWLIST.test(key))),
   PATH: [nodeDir, homeBin, process.env.PATH].filter(Boolean).join(':'),
 };
 
@@ -29,13 +35,15 @@ console.log(`🔧 Node.js for yt-dlp: ${process.execPath}`);
 const METADATA_TIMEOUT_MS = 2 * 60 * 1000;
 const DOWNLOAD_TIMEOUT_MS = 60 * 60 * 1000;
 
-// YouTube's default web/tv clients require JS challenge solving that's currently
-// broken in yt-dlp 2026.02.x, returning only a single 360p combined format and
-// hanging mid-download. `android_vr` bypasses both issues — full quality ladder
-// (144p → 4K) plus reliable downloads. `formats=missing_pot` keeps formats whose
-// URLs lack a PO Token so SABR-affected sessions still surface options.
-// Namespaced under `youtube:` so other extractors are unaffected.
-const YOUTUBE_EXTRACTOR_ARGS = 'youtube:player_client=android_vr;formats=missing_pot';
+// YouTube's player clients gate media URLs behind JS challenges. yt-dlp solves
+// them, but only enables deno by default, so point it at the Node we already run
+// on. Don't pin a `player_client`: the previous `android_vr` pin dodged the
+// challenges until YouTube began answering its media URLs with 403, while metadata
+// still loaded fine. yt-dlp's defaults track what currently works, which also
+// means a stale yt-dlp breaks downloads: update it first when they 403.
+// Minimums: yt-dlp 2025.11.12 (older ones reject the flag, on every site) and
+// Node 22 (yt-dlp ignores older runtimes).
+const JS_RUNTIME = `node:${process.execPath}`;
 
 // The URL is forwarded verbatim to `yt-dlp <url>`. yt-dlp's generic extractor
 // happily accepts file:// (local read) and internal http hosts (SSRF pivot),
@@ -77,11 +85,11 @@ function setForceIpv4(value) {
 
 // Flags that must be on EVERY invocation. Owned here, at the single spawn
 // chokepoint, rather than remembered at each call site — a new call site that
-// forgot `--extractor-args` would silently regress YouTube to the broken
-// 360p/hang path. Prepended, not appended: the URL is always the last argument.
+// forgot `--js-runtimes` would silently lose YouTube formats wherever deno isn't
+// installed (production). Prepended, not appended: the URL is always the last argument.
 function universalArgs() {
   const prefix = forceIpv4 ? ['--force-ipv4'] : [];
-  return [...prefix, '--extractor-args', YOUTUBE_EXTRACTOR_ARGS];
+  return [...prefix, '--js-runtimes', JS_RUNTIME];
 }
 
 function runYtDlp(args, options = {}) {
@@ -139,16 +147,29 @@ async function fetchYouTubeInfo(url) {
   return JSON.parse(stdout);
 }
 
+const isVideoOnly = (f) => f.vcodec !== 'none' && f.acodec === 'none';
+const isHls = (f) => Boolean(f.protocol?.startsWith('m3u8'));
+const hasDirectVideo = (info) => info.formats.some((f) => isVideoOnly(f) && !isHls(f));
+
+// YouTube's per-session SABR experiment intermittently strips the https video URLs.
+// A live stream never has any, so retrying one is pointless.
+const isStripped = (info) => info.extractor === 'youtube' && !info.is_live && !hasDirectVideo(info);
+
+// YouTube lists HLS twins of its https formats with no filesize: duplicates in the
+// picker that the quota and disk guards can't measure. Only drop them when the https
+// ones exist: a live stream is HLS-only, which is why this isn't done with
+// `--extractor-args youtube:skip=hls`.
+const selectableFormats = (info) =>
+  info.extractor === 'youtube' && hasDirectVideo(info)
+    ? info.formats.filter((f) => !isHls(f))
+    : info.formats;
+
 async function getVideoInfo(url) {
   try {
-    // YouTube's android_vr client is the only one currently bypassing the broken
-    // JS-challenge solver, but YouTube's per-session SABR experiment intermittently
-    // strips video URLs. Retry with a small back-off until the full ladder appears.
     let info = await fetchYouTubeInfo(url);
-    const videoOnlyCount = (i) =>
-      i.formats.filter((f) => f.vcodec !== 'none' && f.acodec === 'none').length;
 
-    for (let attempt = 1; attempt <= 4 && videoOnlyCount(info) === 0; attempt++) {
+    // Retry with a small back-off until the full ladder appears.
+    for (let attempt = 1; attempt <= 4 && isStripped(info); attempt++) {
       console.log(
         `⚠️  No video-only formats on attempt ${attempt}, retrying after ${attempt * 500}ms…`,
       );
@@ -156,20 +177,20 @@ async function getVideoInfo(url) {
       info = await fetchYouTubeInfo(url);
     }
 
-    const videoFormats = info.formats
-      .filter((f) => f.vcodec !== 'none' && f.acodec === 'none')
-      .map((f) => ({
-        formatId: f.format_id,
-        ext: f.ext,
-        resolution: f.resolution,
-        filesize: f.filesize || f.filesize_approx,
-        vcodec: f.vcodec,
-        fps: f.fps,
-        quality: f.quality,
-        formatNote: f.format_note,
-      }));
+    const formats = selectableFormats(info);
 
-    const audioFormats = info.formats
+    const videoFormats = formats.filter(isVideoOnly).map((f) => ({
+      formatId: f.format_id,
+      ext: f.ext,
+      resolution: f.resolution,
+      filesize: f.filesize || f.filesize_approx,
+      vcodec: f.vcodec,
+      fps: f.fps,
+      quality: f.quality,
+      formatNote: f.format_note,
+    }));
+
+    const audioFormats = formats
       .filter((f) => f.acodec !== 'none' && f.vcodec === 'none')
       .map((f) => ({
         formatId: f.format_id,
@@ -181,7 +202,7 @@ async function getVideoInfo(url) {
         audioChannels: f.audio_channels,
       }));
 
-    const combinedFormats = info.formats
+    const combinedFormats = formats
       .filter((f) => f.vcodec !== 'none' && f.acodec !== 'none')
       .map((f) => ({
         formatId: f.format_id,

@@ -36,7 +36,7 @@ tubekeep/
 ## Technologies
 
 ### Backend
-- **Node.js 18+** - Runtime environment
+- **Node.js 22+** - Runtime environment
 - **Express 4** - Web framework
 - **yt-dlp** - Video downloading engine (CLI tool)
 - **ffmpeg** - Merges separate video + audio streams into mp4 (CLI tool)
@@ -79,11 +79,12 @@ tubekeep/
 
 Before running the application, ensure you have:
 
-1. **Node.js 18+** installed
+1. **Node.js 22+** installed (also yt-dlp's minimum JS runtime for YouTube)
    - Check: `node --version`
    - Download: https://nodejs.org/
 
-2. **yt-dlp** installed on your system
+2. **yt-dlp** 2025.11.12 or newer installed on your system. Keep it current: YouTube
+   breaks old releases, typically as `403` errors on download.
    
    **macOS:**
    ```bash
@@ -93,7 +94,8 @@ Before running the application, ensure you have:
    **Ubuntu/Debian:**
    ```bash
    sudo apt update
-   sudo apt install yt-dlp
+   sudo apt install pipx
+   pipx install "yt-dlp[default]"   # the apt package is usually too old
    ```
    
    **Windows:**

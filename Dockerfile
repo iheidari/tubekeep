@@ -33,7 +33,7 @@ COPY --from=frontend-build /app/frontend/dist ./frontend/dist
 RUN mkdir -p /data/downloads
 
 # yt-dlp needs frequent updates — YouTube breaks extraction every few weeks.
-# Installed LAST so the daily cache-bust below only invalidates this layer, not
+# Installed LAST so the weekly cache-bust below only invalidates this layer, not
 # the apt/npm layers above it. The scheduled build passes a fresh YTDLP_BUST
 # (the workflow run id), which changes the RUN's cache key so pip always pulls
 # the newest release instead of reusing a stale cached layer.

@@ -213,7 +213,7 @@ Linting and formatting are configured in the root `biome.json`:
 ## Dependencies
 
 ### Prerequisites
-- Node.js 18+
+- Node.js 22+
 - yt-dlp installed system-wide (`brew install yt-dlp` on macOS)
 - ffmpeg installed system-wide (`brew install ffmpeg` on macOS) — required for every video+audio merge; without it `type: 'video'` downloads fail
 
