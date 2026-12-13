@@ -55,6 +55,7 @@ Go to `https://github.com/iheidari/tubekeep` → **Settings → Secrets and vari
 | --- | --- |
 | `SSH_PRIVATE_KEY` | Full contents of `~/.ssh/github-actions-deploy` (including BEGIN/END lines) |
 | `SERVER_HOST` | SSH hostname protected by Cloudflare Access (e.g. `ssh.heidari.ca`) |
+| `SSH_HOST_KEY` | The server's public host key: `cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub` on the server. Update it if the OS is reinstalled |
 | `SERVER_USER` | SSH username on the Docker host |
 | `SERVER_SSH_PORT` | SSH port on the host (e.g. `22`) |
 | `CF_ACCESS_CLIENT_ID` | Cloudflare Access service token Client ID |
