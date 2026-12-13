@@ -124,7 +124,7 @@ jobs:
         working-directory: frontend
         run: npm run test:unit
 
-  # Mirror of ci.yml's `frontend-a11y` — deploy.yml also fires on the daily cron
+  # Mirror of ci.yml's `frontend-a11y` — deploy.yml also fires on the weekly cron
   # and on manual dispatch, neither of which goes through a PR, so the checks
   # have to be restated here rather than inherited.
   frontend-a11y:
@@ -200,7 +200,7 @@ jobs:
             ${{ env.IMAGE }}:latest
             ${{ env.IMAGE }}:${{ github.sha }}
           # Unique per run → busts the yt-dlp layer cache so every build (push,
-          # manual, or the daily cron) ships the newest yt-dlp release.
+          # manual, or the weekly cron) ships the newest yt-dlp release.
           build-args: |
             YTDLP_BUST=${{ github.run_id }}-${{ github.run_attempt }}
           cache-from: type=gha

@@ -20,6 +20,24 @@ function fakeBin(script) {
   return file;
 }
 
+// Re-require ytdlp.js (which reads env at load time) under `env`, run `fn` against
+// the fresh module, then restore the env and module cache regardless of outcome.
+const YTDLP_MODULE = require.resolve('../src/services/ytdlp');
+async function withFreshYtDlp(env, fn) {
+  const original = { ...process.env };
+  Object.assign(process.env, env);
+  delete require.cache[YTDLP_MODULE];
+  try {
+    return await fn(require('../src/services/ytdlp'));
+  } finally {
+    for (const key of Object.keys(env)) {
+      if (key in original) process.env[key] = original[key];
+      else delete process.env[key];
+    }
+    delete require.cache[YTDLP_MODULE];
+  }
+}
+
 // Regression for the "Downloaded file not found" bug on slow downloads:
 // yt-dlp was spawned with a default 2-minute timeout that also applied to the
 // download subprocess. When a real download outran it, the process was killed
@@ -49,6 +67,31 @@ test('runYtDlp rejects when the subprocess exits non-zero', async () => {
     () => runYtDlp(['--bad'], { binary: bin, timeout: 5000 }),
     /exited with code 1/i,
   );
+});
+
+// Exact argv: also proves no `player_client` pin or `skip=hls` comes back, and that
+// the caller's args (the URL) stay last. See JS_RUNTIME in ytdlp.js.
+test('every yt-dlp invocation enables Node as JS runtime and adds nothing else', async () => {
+  const bin = fakeBin('printf "%s\\n" "$@"');
+  setForceIpv4(false);
+  const { stdout } = await runYtDlp(['--dump-json', 'URL'], { binary: bin, timeout: 5000 });
+  assert.deepEqual(stdout.trim().split('\n'), [
+    '--js-runtimes',
+    `node:${process.execPath}`,
+    '--dump-json',
+    'URL',
+  ]);
+});
+
+// yt-dlp executes YouTube's player JS in a child that inherits its environment.
+test('yt-dlp never sees the backend secrets, but keeps proxy settings', async () => {
+  const env = { JWT_SECRET: 'sekrit', DATABASE_URL: 'postgres://x', https_proxy: 'http://p' };
+  await withFreshYtDlp(env, async (ytdlp) => {
+    const { stdout } = await ytdlp.runYtDlp([], { binary: fakeBin('env'), timeout: 5000 });
+    assert.doesNotMatch(stdout, /JWT_SECRET|DATABASE_URL/);
+    assert.match(stdout, /^https_proxy=http:\/\/p$/m);
+    assert.match(stdout, /^HOME=/m);
+  });
 });
 
 // Regression for 0XC-126: setForceIpv4 is the seam server.js's boot-time IPv6
@@ -81,26 +124,15 @@ test('setForceIpv4(false) omits --force-ipv4', async () => {
 // the require cache) with the env var set, and confirm the *never-called*
 // default still reaches the spawned args.
 test('with setForceIpv4 never called, a freshly loaded module defaults forceIpv4 from YTDLP_FORCE_IPV4', async () => {
-  const modulePath = require.resolve('../src/services/ytdlp');
-  const hadEnv = Object.hasOwn(process.env, 'YTDLP_FORCE_IPV4');
-  const originalEnv = process.env.YTDLP_FORCE_IPV4;
-  process.env.YTDLP_FORCE_IPV4 = 'true';
-  delete require.cache[modulePath];
-
-  try {
-    const fresh = require('../src/services/ytdlp');
+  await withFreshYtDlp({ YTDLP_FORCE_IPV4: 'true' }, async (ytdlp) => {
     const bin = fakeBin('echo "$@"');
-    const { stdout } = await fresh.runYtDlp(['--dump-json'], { binary: bin, timeout: 5000 });
+    const { stdout } = await ytdlp.runYtDlp(['--dump-json'], { binary: bin, timeout: 5000 });
     assert.match(
       stdout,
       /--force-ipv4/,
       'a module that never had setForceIpv4 called on it must still honor YTDLP_FORCE_IPV4 from load time',
     );
-  } finally {
-    if (hadEnv) process.env.YTDLP_FORCE_IPV4 = originalEnv;
-    else delete process.env.YTDLP_FORCE_IPV4;
-    delete require.cache[modulePath];
-  }
+  });
 });
 
 // --- getVideoInfo's sourceKey construction (0XC-117) ------------------------
@@ -111,7 +143,6 @@ test('with setForceIpv4 never called, a freshly loaded module defaults forceIpv4
 // --dump-json output, then re-require the module so it re-resolves `ytDlpBin`
 // against the new HOME. Node isolates each test FILE in its own process, so
 // mutating HOME here can't leak into other test files.
-const YTDLP_MODULE = require.resolve('../src/services/ytdlp');
 
 // A minimal --dump-json payload with one video-only format, so getVideoInfo's
 // "no video-only formats yet, retry" loop never triggers and the fake binary is
@@ -145,19 +176,8 @@ function fakeInfoHome(infoOverrides) {
   return home;
 }
 
-// Re-require ytdlp.js against a given HOME, run `fn` against the fresh module,
-// then restore HOME and the module cache regardless of outcome.
-async function withFakeYtDlp(infoOverrides, fn) {
-  const originalHome = process.env.HOME;
-  process.env.HOME = fakeInfoHome(infoOverrides);
-  delete require.cache[YTDLP_MODULE];
-  try {
-    return await fn(require('../src/services/ytdlp'));
-  } finally {
-    process.env.HOME = originalHome;
-    delete require.cache[YTDLP_MODULE];
-  }
-}
+const withFakeYtDlp = (infoOverrides, fn) =>
+  withFreshYtDlp({ HOME: fakeInfoHome(infoOverrides) }, fn);
 
 test('getVideoInfo builds a namespaced sourceKey from the extractor and id', async () => {
   await withFakeYtDlp({ id: 'dQw4w9WgXcQ', extractor: 'youtube' }, async (ytdlp) => {
@@ -177,5 +197,46 @@ test('getVideoInfo falls back to a null sourceKey when the id is missing', async
   await withFakeYtDlp({ id: undefined, extractor: 'youtube' }, async (ytdlp) => {
     const info = await ytdlp.getVideoInfo('https://example.com/watch?v=dQw4w9WgXcQ');
     assert.equal(info.sourceKey, null);
+  });
+});
+
+// --- HLS handling -----------------------------------------------------------
+const HLS_VIDEO = { format_id: '270', vcodec: 'avc1', acodec: 'none', protocol: 'm3u8_native' };
+const HLS_COMBINED = { format_id: '91', vcodec: 'avc1', acodec: 'mp4a', protocol: 'm3u8_native' };
+const formatIds = ({ formats }) =>
+  [...formats.video, ...formats.audio, ...formats.combined].map((f) => f.formatId);
+
+test('getVideoInfo drops the unsized HLS twins of a regular YouTube video', async () => {
+  const formats = [...BASE_INFO.formats, HLS_VIDEO, HLS_COMBINED];
+  await withFakeYtDlp({ id: 'x', extractor: 'youtube', formats }, async (ytdlp) => {
+    assert.deepEqual(formatIds(await ytdlp.getVideoInfo('https://example.com/x')), ['137', '140']);
+  });
+});
+
+// Real live streams list only combined HLS formats, so this also pins that the
+// missing video-only ladder doesn't send them through the retry loop.
+test("getVideoInfo keeps a YouTube live stream's HLS formats, without retrying", async (t) => {
+  const timer = t.mock.method(global, 'setTimeout', (fn) => setImmediate(fn));
+  const live = { id: 'x', extractor: 'youtube', is_live: true, formats: [HLS_COMBINED] };
+  await withFakeYtDlp(live, async (ytdlp) => {
+    const info = await ytdlp.getVideoInfo('https://example.com/x');
+    assert.deepEqual(formatIds(info), ['91']);
+    assert.ok(!timer.mock.calls.some((c) => c.arguments[1] === 500), 'must not back off and retry');
+  });
+});
+
+test('getVideoInfo falls back to HLS when every retry comes back without https video', async (t) => {
+  t.mock.method(global, 'setTimeout', (fn) => setImmediate(fn));
+  const formats = [BASE_INFO.formats[1], HLS_VIDEO];
+  await withFakeYtDlp({ id: 'x', extractor: 'youtube', formats }, async (ytdlp) => {
+    assert.deepEqual(formatIds(await ytdlp.getVideoInfo('https://example.com/x')), ['270', '140']);
+  });
+});
+
+test('getVideoInfo leaves HLS formats from other sites alone', async () => {
+  const formats = [...BASE_INFO.formats, HLS_VIDEO];
+  await withFakeYtDlp({ id: 'x', extractor: 'vimeo', formats }, async (ytdlp) => {
+    const ids = formatIds(await ytdlp.getVideoInfo('https://example.com/x'));
+    assert.deepEqual(ids, ['137', '270', '140']);
   });
 });

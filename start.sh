@@ -7,12 +7,18 @@ if ! command -v yt-dlp &> /dev/null; then
     echo "❌ Error: yt-dlp is not installed"
     echo "Please install it first:"
     echo "  macOS: brew install yt-dlp"
-    echo "  Linux: sudo apt install yt-dlp"
+    echo "  Linux: pipx install \"yt-dlp[default]\""
     echo "  Or download from: https://github.com/yt-dlp/yt-dlp/releases"
     exit 1
 fi
 
-echo "✅ yt-dlp found: $(yt-dlp --version)"
+# The backend passes --js-runtimes on every call; yt-dlp before 2025.11.12 rejects it
+if ! YTDLP_VERSION=$(yt-dlp --js-runtimes node --version 2> /dev/null); then
+    echo "❌ Error: yt-dlp $(yt-dlp --version) is too old, 2025.11.12 or newer is required"
+    exit 1
+fi
+
+echo "✅ yt-dlp found: $YTDLP_VERSION"
 
 # Create downloads directory if it doesn't exist
 mkdir -p backend/downloads
